@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Services\TwoFactorCodeSender;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -22,7 +23,7 @@ class AuthenticatedSessionController extends Controller
     /**
      * Handle an incoming authentication request.
      */
-    public function store(LoginRequest $request): RedirectResponse
+    public function store(LoginRequest $request, TwoFactorCodeSender $codeSender): RedirectResponse
     {
         $request->authenticate();
 
@@ -72,14 +73,13 @@ class AuthenticatedSessionController extends Controller
         if (is_null($user->two_factor_verified_at) || $user->two_factor_verified_at->addHours(24)->isPast()) {
             Auth::logout();
 
-            $user->two_factor_code = (string) rand(100000, 999999);
-            $user->two_factor_expires_at = now()->addMinutes(15);
-            $user->save();
+            $sendResult = $codeSender->send($user);
+            if ($sendResult !== TwoFactorCodeSender::SENT) {
+                $message = $sendResult === TwoFactorCodeSender::RATE_LIMITED
+                    ? 'Batas permintaan OTP tercapai. Silakan coba lagi sekitar satu jam lagi.'
+                    : 'Email OTP gagal dikirim. Silakan hubungi admin atau coba lagi nanti.';
 
-            try {
-                \Illuminate\Support\Facades\Mail::to($user->email)->send(new \App\Mail\TwoFactorCodeMail($user->two_factor_code, $user));
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::error('Gagal mengirim email OTP: ' . $e->getMessage());
+                return redirect()->route('login')->withErrors(['email' => $message])->onlyInput('email');
             }
 
             \App\Models\ActivityLog::create([

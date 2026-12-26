@@ -3,12 +3,11 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
-use App\Models\User;
 use App\Models\ActivityLog;
+use App\Models\User;
+use App\Services\TwoFactorCodeSender;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Mail;
-use App\Mail\TwoFactorCodeMail;
 
 class TwoFactorController extends Controller
 {
@@ -70,7 +69,7 @@ class TwoFactorController extends Controller
             Auth::login($user, $request->session()->get('2fa_remember', false));
 
             // Log activity for successful login via OTP
-            \App\Models\ActivityLog::create([
+            ActivityLog::create([
                 'user_id' => $user->id,
                 'action' => 'LOGIN_SUCCESS',
                 'module' => 'Auth',
@@ -95,7 +94,7 @@ class TwoFactorController extends Controller
     /**
      * Resend the two-factor code.
      */
-    public function resend(Request $request)
+    public function resend(Request $request, TwoFactorCodeSender $codeSender)
     {
         if (! $request->session()->has('2fa_user_id')) {
             return redirect()->route('login');
@@ -107,17 +106,13 @@ class TwoFactorController extends Controller
             return redirect()->route('login');
         }
 
-        // Generate new code
-        $user->two_factor_code = rand(100000, 999999);
-        $user->two_factor_expires_at = now()->addMinutes(15);
-        $user->save();
+        $sendResult = $codeSender->send($user);
+        if ($sendResult !== TwoFactorCodeSender::SENT) {
+            $message = $sendResult === TwoFactorCodeSender::RATE_LIMITED
+                ? 'Batas permintaan OTP tercapai. Silakan coba lagi sekitar satu jam lagi.'
+                : 'Email OTP gagal dikirim. Silakan hubungi admin atau coba lagi nanti.';
 
-        // Send email
-        try {
-            Mail::to($user->email)->send(new TwoFactorCodeMail($user->two_factor_code, $user));
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::error('Gagal mengirim email OTP: ' . $e->getMessage());
-            return back()->with('error', 'Gagal mengirim email OTP (' . $e->getMessage() . '). Pastikan koneksi atau kredensial SMTP aktif.');
+            return back()->with('error', $message);
         }
 
         // Log Activity
